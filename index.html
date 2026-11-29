@@ -10,12 +10,33 @@
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link href="https://fonts.googleapis.com/css2?family=DM+Sans:wght@400;500;600;700&family=Space+Grotesk:wght@400;500;600;700&display=swap" rel="stylesheet">
   <link rel="stylesheet" href="v2-preview.css">
+  <link rel="stylesheet" href="activation.css">
   <script src="research-core.js" defer></script>
   <script src="v2-preview.js" defer></script>
   <script src="live-data.js" defer></script>
   <script src="intelligence-monitor.js" defer></script>
+  <script src="activation.js" defer></script>
 </head>
 <body>
+  <section class="activation-screen" id="activation-screen" aria-labelledby="activation-title">
+    <div class="activation-card">
+      <a class="activation-brand" href="#" aria-label="Gomez Aviator Intelligence home"><span class="activation-logo">GA<span>i</span></span><span><b>GOMEZ</b><small>AVIATOR INTELLIGENCE</small></span></a>
+      <div class="activation-emblem" aria-hidden="true"><div class="emblem-ring"><svg viewBox="0 0 72 72" role="img"><path d="M36 7 59 16v17c0 15-9 25-23 32C22 58 13 48 13 33V16L36 7Z"/><rect x="27" y="32" width="18" height="15" rx="3"/><path d="M30 32v-5a6 6 0 0 1 12 0v5"/></svg></div><i></i></div>
+      <span class="activation-kicker">RESTRICTED RESEARCH WORKSPACE</span>
+      <h1 id="activation-title">Secure Account <span>Activation</span></h1>
+      <p class="activation-intro">Enter the access code issued by your workspace administrator to continue to the historical research environment.</p>
+      <form id="activation-form" autocomplete="off">
+        <label for="activation-code">ACTIVATION CODE</label>
+        <div class="activation-input-wrap"><input id="activation-code" name="code" type="password" inputmode="text" autocomplete="one-time-code" maxlength="39" placeholder="XXXX-XXXX-XXXX-XXXX" required><button type="button" id="activation-toggle" aria-label="Show activation code">SHOW</button></div>
+        <button class="activation-submit" id="activation-submit" type="submit"><span>ACTIVATE ACCOUNT</span><b>→</b></button>
+        <p class="activation-feedback" id="activation-feedback" role="status" aria-live="polite"></p>
+      </form>
+      <details class="activation-help"><summary>Why do I need a code?</summary><p>Activation helps restrict access to this private research workspace. Codes are issued by an administrator, can be redeemed once, and expire when configured to do so.</p></details>
+      <div class="activation-support"><div><b>Need assistance?</b><p>Contact your workspace administrator if you do not have an activation code.</p></div><a href="mailto:gomezsegomelo@gmail.com?subject=Gomez%20Aviator%20Intelligence%20Access" class="activation-contact">CONTACT SUPPORT</a></div>
+      <div class="activation-foot"><span>⌑</span> SECURE ACCESS · HISTORICAL RESEARCH ONLY</div>
+    </div>
+    <small class="activation-copyright">GOMEZ DIGITAL <i>•</i> GOMEZ AVIATOR INTELLIGENCE</small>
+  </section>
   <div class="app">
     <aside class="sidebar" id="sidebar">
       <a class="brand" href="#overview" aria-label="Gomez Aviator Intelligence">
