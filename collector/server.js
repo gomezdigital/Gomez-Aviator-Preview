@@ -1,5 +1,5 @@
 import http from "node:http";
-import { randomUUID } from "node:crypto";
+import { randomUUID, randomBytes, createHash } from "node:crypto";
 import { analyzeRounds } from "./analytics/engine.js";
 import { buildNextFlightEstimate } from "./analytics/next-flight.js";
 import { analyzeIntelligence } from "./analytics/intelligence.js";
@@ -11,6 +11,10 @@ import { readAllRecords, persistUniqueRecords, persistPrediction, resolvePending
 const PORT = Number(process.env.PORT || 8080);
 const INGEST_TOKEN = process.env.INGEST_API_TOKEN || "";
 const MANUAL_CAPTURE_TOKEN = process.env.MANUAL_CAPTURE_TOKEN || "";
+const ADMIN_ACTIVATION_TOKEN = process.env.ADMIN_ACTIVATION_TOKEN || "";
+const ACTIVATION_REQUIRED = process.env.ACTIVATION_REQUIRED === "true";
+const ACTIVATION_SESSION_HOURS = Math.min(Math.max(Number(process.env.ACTIVATION_SESSION_HOURS || 24), 1), 168);
+const activationAttempts = new Map();
 const ALLOWED_SOURCES = new Set(
   (process.env.ALLOWED_SOURCES || "")
     .split(",").map((s) => s.trim().toLowerCase()).filter(Boolean)
@@ -30,6 +34,79 @@ function json(res, status, data, extraHeaders = {}) {
     ...extraHeaders
   });
   res.end(JSON.stringify(data));
+}
+
+function sha256(value) {
+  return createHash("sha256").update(String(value)).digest("hex");
+}
+
+function activationCode() {
+  // Human-readable, high-entropy code; plaintext is returned only at creation/redemption.
+  return randomBytes(16).toString("hex").toUpperCase().match(/.{1,4}/g).join("-");
+}
+
+function supabaseAdminReady() {
+  return Boolean(process.env.SUPABASE_URL && process.env.SUPABASE_SERVICE_ROLE_KEY);
+}
+
+async function activationDb(pathname, options = {}) {
+  if (!supabaseAdminReady()) {
+    const error = new Error("Activation requires configured persistent Supabase storage.");
+    error.statusCode = 503;
+    throw error;
+  }
+  const base = process.env.SUPABASE_URL.replace(/\\/$/, "");
+  const key = process.env.SUPABASE_SERVICE_ROLE_KEY;
+  const response = await fetch(base + "/rest/v1/" + pathname, {
+    ...options,
+    headers: {
+      apikey: key,
+      authorization: "Bearer " + key,
+      "content-type": "application/json",
+      ...options.headers
+    },
+    signal: AbortSignal.timeout(12000)
+  });
+  if (!response.ok) {
+    const error = new Error("Activation storage request failed.");
+    error.statusCode = 503;
+    throw error;
+  }
+  const body = await response.text();
+  return body ? JSON.parse(body) : [];
+}
+
+function requestIp(req) {
+  return String(req.headers["x-forwarded-for"] || req.socket.remoteAddress || "unknown").split(",")[0].trim();
+}
+
+function allowActivationAttempt(req) {
+  const now = Date.now();
+  const key = requestIp(req);
+  const entry = activationAttempts.get(key) || { count: 0, resetAt: now + 15 * 60 * 1000 };
+  if (entry.resetAt <= now) {
+    entry.count = 0;
+    entry.resetAt = now + 15 * 60 * 1000;
+  }
+  entry.count += 1;
+  activationAttempts.set(key, entry);
+  if (activationAttempts.size > 2000) {
+    for (const [ip, value] of activationAttempts) if (value.resetAt <= now) activationAttempts.delete(ip);
+  }
+  return entry.count <= 8;
+}
+
+async function validActivationSession(req) {
+  const header = req.headers.authorization || "";
+  const match = /^Bearer\\s+([A-Fa-f0-9]{64})$/.exec(header);
+  if (!match) return false;
+  const rows = await activationDb(
+    "app_activation_sessions?select=id,expires_at,revoked_at,app_activation_codes!inner(revoked_at)&token_hash=eq." +
+    sha256(match[1]) + "&limit=1"
+  );
+  const row = rows[0];
+  return Boolean(row && !row.revoked_at && !row.app_activation_codes?.revoked_at &&
+    Date.parse(row.expires_at) > Date.now());
 }
 
 function timingSafeTokenMatch(provided, expected) {
@@ -188,6 +265,68 @@ const server = http.createServer(async (req, res) => {
     }
 
     const url = new URL(req.url || "/", "http://localhost");
+
+    if (req.method === "POST" && url.pathname === "/api/v1/activation/redeem") {
+      if (!allowActivationAttempt(req)) return json(res, 429, { error: "Too many attempts. Try again in 15 minutes." });
+      const body = await readBody(req);
+      const code = String(body?.code || "").replace(/[^a-f0-9]/gi, "").toUpperCase();
+      if (!/^[A-F0-9]{32}$/.test(code)) return json(res, 400, { error: "Enter a valid activation code." });
+      const now = new Date();
+      const found = await activationDb(
+        "app_activation_codes?select=id,expires_at,redeemed_at,revoked_at&code_hash=eq." + sha256(code) + "&limit=1"
+      );
+      const candidate = found[0];
+      if (!candidate || candidate.redeemed_at || candidate.revoked_at ||
+          (candidate.expires_at && Date.parse(candidate.expires_at) <= now.getTime())) {
+        return json(res, 400, { error: "This activation code is invalid, expired, or already used." });
+      }
+      // Conditional update makes redemption single-use even when two requests race.
+      const redeemed = await activationDb(
+        "app_activation_codes?id=eq." + candidate.id + "&redeemed_at=is.null&revoked_at=is.null",
+        { method: "PATCH", headers: { prefer: "return=representation" }, body: JSON.stringify({ redeemed_at: now.toISOString() }) }
+      );
+      if (!redeemed.length) return json(res, 409, { error: "This activation code has already been used." });
+      const token = randomBytes(32).toString("hex");
+      const expiresAt = new Date(now.getTime() + ACTIVATION_SESSION_HOURS * 3600000).toISOString();
+      await activationDb("app_activation_sessions", {
+        method: "POST",
+        headers: { prefer: "return=minimal" },
+        body: JSON.stringify({ code_id: candidate.id, token_hash: sha256(token), expires_at: expiresAt })
+      });
+      return json(res, 200, { activated: true, token, expiresAt, sessionHours: ACTIVATION_SESSION_HOURS });
+    }
+
+    if (req.method === "GET" && url.pathname === "/api/v1/activation/status") {
+      const active = await validActivationSession(req);
+      return json(res, 200, { active });
+    }
+
+    if (req.method === "POST" && url.pathname === "/api/v1/admin/activation-codes") {
+      if (!ADMIN_ACTIVATION_TOKEN || !hasBearer(req, ADMIN_ACTIVATION_TOKEN)) {
+        return json(res, 401, { error: "Administrator authorization required." });
+      }
+      const body = await readBody(req);
+      const hours = body?.expiresInHours == null ? null : Number(body.expiresInHours);
+      if (hours !== null && (!Number.isInteger(hours) || hours < 1 || hours > 8760)) {
+        return json(res, 400, { error: "expiresInHours must be between 1 and 8760." });
+      }
+      const code = activationCode();
+      const expiresAt = hours === null ? null : new Date(Date.now() + hours * 3600000).toISOString();
+      const rows = await activationDb("app_activation_codes", {
+        method: "POST",
+        headers: { prefer: "return=representation" },
+        body: JSON.stringify({ code_hash: sha256(code), code_hint: code.slice(-4), label: String(body?.label || "").slice(0, 80) || null, expires_at: expiresAt })
+      });
+      return json(res, 201, { code, codeId: rows[0]?.id || null, expiresAt, note: "Copy this code now. It cannot be retrieved again." });
+    }
+
+    const protectedPaths = new Set([
+      "/api/v1/agents/report", "/api/v1/quality", "/api/v1/intelligence",
+      "/api/v1/patterns", "/api/v1/analysis", "/api/v1/prediction/next", "/api/v1/rounds"
+    ]);
+    if (ACTIVATION_REQUIRED && req.method === "GET" && protectedPaths.has(url.pathname)) {
+      if (!(await validActivationSession(req))) return json(res, 401, { error: "Activation required.", code: "ACTIVATION_REQUIRED" });
+    }
 
     if (req.method === "GET" && url.pathname === "/api/v1/time") {
       return json(res, 200, {
