@@ -55,7 +55,7 @@ async function activationDb(pathname, options = {}) {
     error.statusCode = 503;
     throw error;
   }
-  const base = process.env.SUPABASE_URL.replace(/\\/$/, "");
+  const base = process.env.SUPABASE_URL.replace(/\/$/, "");
   const key = process.env.SUPABASE_SERVICE_ROLE_KEY;
   const response = await fetch(base + "/rest/v1/" + pathname, {
     ...options,
@@ -98,7 +98,7 @@ function allowActivationAttempt(req) {
 
 async function validActivationSession(req) {
   const header = req.headers.authorization || "";
-  const match = /^Bearer\\s+([A-Fa-f0-9]{64})$/.exec(header);
+  const match = /^Bearer\s+([A-Fa-f0-9]{64})$/.exec(header);
   if (!match) return false;
   const rows = await activationDb(
     "app_activation_sessions?select=id,expires_at,revoked_at,app_activation_codes!inner(revoked_at)&token_hash=eq." +
